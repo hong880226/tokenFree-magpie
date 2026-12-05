@@ -1,95 +1,224 @@
-# freepi — FreePI (freepi.ai) provider plugin for magpie / OpenCode
+# freepi — FreePI provider plugin for magpie / OpenCode
 
-[magpie](https://usemagpie.ai) / OpenCode provider plugin that turns your
-own FreePI account's free daily credits into a provider every agent can
-use: no Worker, no deployment, your token straight to api.freepi.ai.
+把 FreePI（[freepi.ai](https://freepi.ai)）账号的每日免费额度，变成 magpie / OpenCode 里可用的模型提供商。没有 Cloudflare Worker，没有中间层，token 直连 `api.freepi.ai/v1`。
 
-The companion project — a Cloudflare Worker that proxies the same API as
-a plain OpenAI-compatible endpoint — lives at
-[pingmike2/freepi2api](https://github.com/pingmike2/freepi2api).
+本插件处理了上游的三道门：**广告预热**（`ads_required` 403）、**session 槽位**（`concurrent_session` 409/429）、**单账号并发**（`concurrent` 429）。详见下方[能力表](#能力表)。
 
-## Install
+- 仓库：<https://github.com/hong880226/tokenFree-magpie>
+- 本目录：`freepi/magpie_plugin`
+- 配套脚本（可选）：[`../freepi_login.py`](../freepi_login.py)、[`../freepi_check.py`](../freepi_check.py)
 
-**magpie (app)**: Plugins → Add a plugin → paste:
+---
 
-```sh
-github:pingmike2/freepi-magpie-plugin
-```
+## 安装
 
-or from a terminal:
+### 方式一：本地目录（推荐，最稳）
 
 ```sh
-magpie plugin add github:pingmike2/freepi-magpie-plugin
-magpie plugin login freepi   # choose the GitHub device sign-in
-magpie provider test freepi  # ✓ chat · glm-5.3-flash
+git clone https://github.com/hong880226/tokenFree-magpie.git
+cd tokenFree-magpie
+
+magpie plugin add "$(pwd)/freepi/magpie_plugin"
+magpie plugin login freepi
+magpie provider test freepi
 ```
 
-Installed this way, updates are one click: a push to `main` shows the
-update dot on Plugins → Update all.
+### 方式二：Docker 部署的 magpie
 
-**OpenCode**: add the repository to `plugin` in `opencode.json`:
+容器里的 magpie 看不到宿主机的路径，需要先把目录复制进去（下面假设容器名是 `magpie`、家目录是 `/config`）：
+
+```sh
+# 1. 复制插件目录进容器
+docker cp freepi/magpie_plugin magpie:/config/magpie_plugin
+
+# 2. 注册插件
+docker exec magpie magpie plugin add /config/magpie_plugin
+
+# 3. 登录（交互式，需要 -it）
+docker exec -it magpie magpie plugin login freepi
+
+# 4. 验证
+docker exec magpie magpie provider test freepi
+```
+
+先确认容器家目录，如果不是 `/config` 就把上面路径换掉：
+
+```sh
+docker exec magpie sh -lc 'echo $HOME'
+```
+
+插件安装后的实际位置通常在 `$HOME/.magpie/plugins/freepi` 或 `/config/magpie/plugins/freepi`，可以用 `docker exec magpie magpie plugin list` 核对。
+
+### 方式三：GitHub 子目录
+
+magpie 的 `plugin add` 对 `github:` 的解析依赖版本，子目录不一定支持。可以先试：
+
+```sh
+magpie plugin add github:hong880226/tokenFree-magpie/freepi/magpie_plugin
+```
+
+如果报「找不到 package.json」，说明当前 magpie 版本不支持子目录，改用方式一或方式二。想让 `github:` 直接可用，可以把 `freepi/magpie_plugin` 拆成独立仓库，或者在本仓库根目录放一个只做转发的 `package.json`。
+
+### 方式四：OpenCode
+
+在 `opencode.json` 里：
 
 ```json
-{ "plugin": { "freepi": "github:pingmike2/freepi-magpie-plugin" } }
+{ "plugin": { "freepi": "/absolute/path/to/freepi/magpie_plugin" } }
 ```
 
-or a cloned folder: `{ "plugin": { "freepi": "/absolute/path/to/freepi-magpie-plugin" } }`
+或用 git 地址（同样受子目录支持限制）：
 
-## Sign in
+```json
+{ "plugin": { "freepi": "github:hong880226/tokenFree-magpie" } }
+```
 
-**magpie / the app**: pick **Sign in with GitHub (device code)** — the
-plugin mints a device session, opens GitHub's own device page, shows the
-code, and finishes on its own. Nothing to paste.
+---
 
-GitHub pre-fills the code on its device page. If the box comes up empty
-(e.g. you had to sign in to GitHub first and landed back on the page),
-just type the code shown in magpie, then press Continue and Authorize.
+## 登录
 
-Accounts are named after the GitHub handle in both sign-in methods — the
-device flow reads it from the API, and pasted tokens are validated
-against `/me` on save, so a bad token is rejected right away.
+插件提供三种方式，按你的账号类型选：
 
-**Multiple accounts, each with its own proxy**: that is a magpie app
-feature, not plugin code — set a per-account SOCKS5/HTTP proxy in the
-account's settings, and every request this plugin makes for that account
-inherits it automatically (same design as the zcode plugin).
-
-**A terminal (OpenCode)**: `magpie plugin login freepi` and choose the
-same method; or paste a token you minted by hand:
+### 1. Sign in with email (browser) — 邮箱注册账号用这个
 
 ```sh
-curl -s -X POST https://api.freepi.ai/auth/github/device -d '{}' -H 'content-type: application/json'
-# → open verification_uri_complete in a browser, sign in with GitHub
-curl -s -X POST https://api.freepi.ai/auth/token \
-  -d '{"session_id":"<from above>","timezone":"Asia/Shanghai","locale":"zh-CN"}' \
-  -H 'content-type: application/json'
-# → {"token":"eyJ…"}  — shown once, copy it now
+magpie plugin login freepi
+# 选择：Sign in with email (browser)
 ```
 
-The token is a JWT valid 90 days. Daily credits: 15,000 (established
-accounts), +5,000 per qualified invite, refilled at UTC midnight.
+插件会生成一个 `https://freepi.ai/connect#t=...` 链接和 6 位确认码。用**你自己的浏览器**打开链接，用注册 FreePI 的邮箱登录（收验证码），确认页面上的代码。之后插件自动完成轮询，账号直接出现在列表里，**不需要回填任何东西**。
 
-## What the plugin handles
+- 会话 30 分钟有效，超时重来一次即可。
+- Docker 部署时链接不会自动弹出，复制到本机浏览器打开。
+- 这是邮箱账号唯一可用的方式。
 
-| Upstream gate | What it is | The plugin's answer |
+### 2. Sign in with GitHub (device code) — GitHub 注册账号用这个
+
+```sh
+magpie plugin login freepi
+# 选择：Sign in with GitHub (device code)
+```
+
+插件申请 GitHub 设备码，打开 `github.com/login/device` 并显示代码，授权后自动完成。GitHub 页面通常会预填代码；如果输入框是空的（例如你中途去登录 GitHub 又跳回来），手动输入 magpie 显示的代码再 Continue。
+
+> 注意：GitHub 身份和邮箱身份是**两个不同的配额池**。用邮箱注册的账号不要点这个，否则会多出一个空账号。
+
+### 3. FreePI token (paste) — 手动粘贴
+
+手里已经有 JWT 时用这个：
+
+```sh
+magpie plugin login freepi
+# 选择：FreePI token (paste the free-pi CLI's JWT)
+```
+
+粘贴纯 JWT 即可（`eyJ...` 开头，206 字符左右）。插件会自动清洗掉 `Bearer ` 前缀、引号、`FREEPI_TOKEN=` 前缀和多余空白，然后调用 `GET /me` 校验，通过才保存，账号名取 `/me` 返回的 `handle`。
+
+没有 token 的话，用 [../freepi_login.py](../freepi_login.py) 取一个，或者用仓库 README 里的 curl 流程。
+
+---
+
+## 验证
+
+```sh
+magpie provider test freepi
+# ✓ chat · glm-5.3-flash
+
+magpie quota
+# FreePI · 剩余额度 / 总额度，及 UTC 重置时间
+```
+
+也可以脱离 magpie 单独验：
+
+```sh
+python ../freepi_check.py
+```
+
+---
+
+## 能力表
+
+| 上游拦截 | 含义 | 插件的处理 |
 |---|---|---|
-| `ads_required` 403 | the account must serve an ad impression before its first chat | fires `GET /ads/next` → `POST /ads/impression` once per process, again on the gate |
-| `concurrent_session` 409/429 | the account's four CLI session slots are held (30-minute auto-release) | `POST /session/reset` + retry through waits |
-| `concurrent` 429 | one request at a time per account | sign a second token as another account; magpie's failover moves the request |
+| `ads_required` 403 | 账号必须先产生一次广告曝光才能对话 | 每个进程首次请求前 `GET /ads/next` → `POST /ads/impression`；被拦时重新预热并重试一次 |
+| `concurrent_session` 409/429 | 账号的 4 个 CLI session 槽位被占（30 分钟自动释放） | `POST /session/reset` + 按 250/600/1200/2400ms 退避重试 |
+| `concurrent` 429 | 同一账号同时只能有一个请求 | 登录第二个账号，由 magpie 的故障转移接管 |
 
-## Models
+> 广告预热和重试共用同一个 `sessionId`，每轮生成新的 `turnId`——两者不一致会被上游判成「这一轮没看广告」。
 
-The list comes live from `GET /client-version` (26 served ids on
-2026-11-10), each named with its usage multiplier — `solar-pro-4 · ~0.6x`
-is the cheapest, `glm-5.3-flash · ~1.5x` the everyday one. A read that
-fails falls back to the built-in static list.
+---
 
-## Quota card (magpie)
+## 模型
 
-`magpie quota` draws the account's real credit pool from `/me`:
-remaining / allowance and the UTC refill time.
+模型列表来自 `GET /client-version`（无需鉴权），名称里带用量倍率，例如：
+
+| 模型 | 倍率 | 说明 |
+|---|---|---|
+| `solar-pro-4` | ~0.6x | 最便宜 |
+| `deepseek-v4-flash` | 1x | 日常默认 |
+| `glm-5.3-flash` | ~1.5x | 均衡 |
+| `gpt-6-luna` | ~2x | |
+| `deepseek-v4-pro` | ~18x | 贵 |
+| `gpt-6.1-sol-flex` | ~41x | 最贵 |
+
+`/client-version` 读失败时回退到内置静态列表，不会因为网络抖动导致模型列表为空。
+
+---
+
+## 配额卡
+
+`usage` 钩子从 `GET /me` 读取真实额度，magpie 的配额卡显示：剩余 / 总额度、重置时间。
+
+现行 `/me` 主要返回美元口径（`remaining_usd_today` / `cap_usd_today`），部分账号返回 credits 口径（`allowance_credits` / `remaining_credits_today`），插件两者都兼容，优先 credits，缺失时回退美元。
+
+---
+
+## 故障排查
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `Paste the free-pi CLI's JWT (starts with eyJ). [received: ...]` | 没取到粘贴值。方括号里是 magpie 传进来的参数形状 | 正常应为 `["key"]` / `["value"]`；若不是，说明 magpie 版本改了传参，请带上这段提 issue |
+| `Token rejected by api.freepi.ai (HTTP 401)` | token 过期（90 天）或被吊销 | 重新登录 |
+| `Cannot reach api.freepi.ai` | 网络/DNS/代理 | 容器内 `curl https://api.freepi.ai/me` 自检 |
+| `403` 且响应含 `Just a moment...` | 访问的是 `accounts.freepi.ai`，被 Cloudflare 挑战 | 不要用该域名，业务接口是 `api.freepi.ai` |
+| `ads_required` 反复出现 | 广告预热失败 | 检查是否被代理拦截 `trygravity.` 的像素请求 |
+| `concurrent_session` 持续 | 4 个槽位都被别的客户端占着 | 等 30 分钟，或手动 `POST /session/reset` |
+| 模型列表为空 | `/client-version` 失败 | 检查网络，插件会回退静态列表 |
+
+容器内自检：
+
+```sh
+docker exec magpie sh -lc 'curl -s -o /dev/null -w "%{http_code}\n" https://api.freepi.ai/me'
+```
+
+返回 401 说明网络通、只差 token；返回 000 是网络问题。
+
+---
+
+## 目录结构
+
+```
+freepi/
+├── README.md              # 目录总览（本文件的上一级）
+├── freepi_login.py        # 登录取 token（可选）
+├── freepi_check.py        # token 校验（可选）
+└── magpie_plugin/
+    ├── index.mjs          # 插件实现
+    ├── package.json
+    ├── README.md          # 本文件
+    └── LICENSE
+```
+
+## 开发
+
+```sh
+node --check index.mjs          # 语法检查
+magpie plugin add .             # 本地加载
+magpie provider test freepi     # 端到端验证
+```
+
+改动 `index.mjs` 后需要重启 magpie 或重新 `plugin add` 才会生效。
 
 ## License
 
 MIT
-
