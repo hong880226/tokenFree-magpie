@@ -1,223 +1,112 @@
-# freepi — FreePI provider plugin for magpie / OpenCode
+# freepi for magpie
 
-把 FreePI（[freepi.ai](https://freepi.ai)）账号的每日免费额度，变成 magpie / OpenCode 里可用的模型提供商。没有 Cloudflare Worker，没有中间层，token 直连 `api.freepi.ai/v1`。
+把 FreePI（[freepi.ai](https://freepi.ai)）账号的每日免费额度，变成 magpie / OpenCode 里可以直接用的模型提供商。不需要部署 Worker，不需要转 API，token 直连 `api.freepi.ai`。
 
-本插件处理了上游的三道门：**广告预热**（`ads_required` 403）、**session 槽位**（`concurrent_session` 409/429）、**单账号并发**（`concurrent` 429）。详见下方[能力表](#能力表)。
+本目录包含两部分：
 
-- 仓库：<https://github.com/hong880226/tokenFree-magpie>
-- 本目录：`freepi/magpie_plugin`
-- 配套脚本（可选）：[`../freepi_login.py`](../freepi_login.py)、[`../freepi_check.py`](../freepi_check.py)
+| 路径 | 作用 | 是否必需 |
+|---|---|---|
+| [`magpie_plugin/`](./magpie_plugin) | magpie / OpenCode 的 provider 插件，装在 magpie 里 | 是 |
+| `freepi_login.py` | 免安装 CLI 的登录取 token 脚本（只用 Python 标准库） | 可选 |
+| `freepi_check.py` | token 有效性校验脚本 | 可选 |
+
+插件本身支持三种登录方式，其中「Sign in with email (browser)」不需要这两个脚本；它们只是给不想装 magpie、或者想在终端里单独取 token 的场景准备的。
 
 ---
 
-## 安装
-
-### 方式一：本地目录（推荐，最稳）
+## 快速开始（magpie）
 
 ```sh
-git clone https://github.com/hong880226/tokenFree-magpie.git
-cd tokenFree-magpie
+# 1. 安装插件（把 /path/to/freepi/magpie_plugin 换成实际路径）
+magpie plugin add /path/to/freepi/magpie_plugin
 
-magpie plugin add "$(pwd)/freepi/magpie_plugin"
+# 2. 登录（选 "Sign in with email (browser)"）
 magpie plugin login freepi
+
+# 3. 验证
 magpie provider test freepi
 ```
 
-### 方式二：Docker 部署的 magpie
-
-容器里的 magpie 看不到宿主机的路径，需要先把目录复制进去（下面假设容器名是 `magpie`、家目录是 `/config`）：
-
-```sh
-# 1. 复制插件目录进容器
-docker cp freepi/magpie_plugin magpie:/config/magpie_plugin
-
-# 2. 注册插件
-docker exec magpie magpie plugin add /config/magpie_plugin
-
-# 3. 登录（交互式，需要 -it）
-docker exec -it magpie magpie plugin login freepi
-
-# 4. 验证
-docker exec magpie magpie provider test freepi
-```
-
-先确认容器家目录，如果不是 `/config` 就把上面路径换掉：
-
-```sh
-docker exec magpie sh -lc 'echo $HOME'
-```
-
-插件安装后的实际位置通常在 `$HOME/.magpie/plugins/freepi` 或 `/config/magpie/plugins/freepi`，可以用 `docker exec magpie magpie plugin list` 核对。
-
-### 方式三：GitHub 子目录
-
-magpie 的 `plugin add` 对 `github:` 的解析依赖版本，子目录不一定支持。可以先试：
-
-```sh
-magpie plugin add github:hong880226/tokenFree-magpie/freepi/magpie_plugin
-```
-
-如果报「找不到 package.json」，说明当前 magpie 版本不支持子目录，改用方式一或方式二。想让 `github:` 直接可用，可以把 `freepi/magpie_plugin` 拆成独立仓库，或者在本仓库根目录放一个只做转发的 `package.json`。
-
-### 方式四：OpenCode
-
-在 `opencode.json` 里：
-
-```json
-{ "plugin": { "freepi": "/absolute/path/to/freepi/magpie_plugin" } }
-```
-
-或用 git 地址（同样受子目录支持限制）：
-
-```json
-{ "plugin": { "freepi": "github:hong880226/tokenFree-magpie" } }
-```
+Docker 部署的 magpie 见 [magpie_plugin/README.md](./magpie_plugin/README.md#安装)，那里有 `docker cp` 的完整命令。
 
 ---
 
-## 登录
+## 用 Python 脚本取 token（可选）
 
-插件提供三种方式，按你的账号类型选：
-
-### 1. Sign in with email (browser) — 邮箱注册账号用这个
+适用于：magpie 装在别处、想手动管理 token、或需要一次性检查账号状态。
 
 ```sh
-magpie plugin login freepi
-# 选择：Sign in with email (browser)
+# 登录，浏览器里用邮箱确认，token 落到 freepi-token.txt
+python freepi_login.py
+
+# 校验 token 是否有效（会打印 iss/exp/handle 和 GET /me 的状态）
+python freepi_check.py
 ```
 
-插件会生成一个 `https://freepi.ai/connect#t=...` 链接和 6 位确认码。用**你自己的浏览器**打开链接，用注册 FreePI 的邮箱登录（收验证码），确认页面上的代码。之后插件自动完成轮询，账号直接出现在列表里，**不需要回填任何东西**。
-
-- 会话 30 分钟有效，超时重来一次即可。
-- Docker 部署时链接不会自动弹出，复制到本机浏览器打开。
-- 这是邮箱账号唯一可用的方式。
-
-### 2. Sign in with GitHub (device code) — GitHub 注册账号用这个
+也可以直接传 token：
 
 ```sh
-magpie plugin login freepi
-# 选择：Sign in with GitHub (device code)
+python freepi_check.py "eyJhbGciOi..."
 ```
 
-插件申请 GitHub 设备码，打开 `github.com/login/device` 并显示代码，授权后自动完成。GitHub 页面通常会预填代码；如果输入框是空的（例如你中途去登录 GitHub 又跳回来），手动输入 magpie 显示的代码再 Continue。
+`freepi_check.py` 的输出分五段：格式检查、JWT claims、`GET /me`（纯 Bearer）、`GET /me`（带 `x-client-version` / `x-session-id`）、`GET /v1/models`。最后一行给结论——如果 `/me` 是 200 而插件仍报错，问题就在插件侧，不在 token。
 
-> 注意：GitHub 身份和邮箱身份是**两个不同的配额池**。用邮箱注册的账号不要点这个，否则会多出一个空账号。
+### 脚本依赖
 
-### 3. FreePI token (paste) — 手动粘贴
+只用 Python 3.8+ 标准库，不需要 `pip install`。
 
-手里已经有 JWT 时用这个：
+如果遇到 `CERTIFICATE_VERIFY_FAILED`：
 
 ```sh
-magpie plugin login freepi
-# 选择：FreePI token (paste the free-pi CLI's JWT)
+python -m pip install -U certifi                  # 优先
+set FREEPI_INSECURE=1 && python freepi_login.py   # 兜底（仅排障用）
 ```
 
-粘贴纯 JWT 即可（`eyJ...` 开头，206 字符左右）。插件会自动清洗掉 `Bearer ` 前缀、引号、`FREEPI_TOKEN=` 前缀和多余空白，然后调用 `GET /me` 校验，通过才保存，账号名取 `/me` 返回的 `handle`。
-
-没有 token 的话，用 [../freepi_login.py](../freepi_login.py) 取一个，或者用仓库 README 里的 curl 流程。
+Windows 上如果 Python 的 CA 库过旧，也可以直接用 PowerShell 走系统证书链。
 
 ---
 
-## 验证
+## 登录原理
 
-```sh
-magpie provider test freepi
-# ✓ chat · glm-5.3-flash
+FreePI 网页端用 Clerk 做认证（`accounts.freepi.ai`，邮箱 OTP，密码功能关闭），但 API 只提供两条入口：
 
-magpie quota
-# FreePI · 剩余额度 / 总额度，及 UTC 重置时间
+- `POST /auth/github/device` —— GitHub 设备码
+- `POST /auth/connect/start` —— 浏览器确认流
+
+`/auth/email/*`、`/auth/otp/*` 全部 404，所以邮箱账号不能走「插件里输邮箱收验证码」这条路，只能走浏览器确认流：
+
+```text
+POST /auth/connect/start   → session_id / poll_secret / confirm_code / connect_url
+浏览器打开链接，用邮箱登录并确认代码
+POST /auth/consent         → {"ok":true}
+POST /auth/connect/poll    → {"token":"<90 天 JWT>"}
 ```
 
-也可以脱离 magpie 单独验：
-
-```sh
-python ../freepi_check.py
-```
+这就是 `freepi_login.py` 和插件里 email 登录方法做的事。
 
 ---
 
-## 能力表
+## 常见问题
 
-| 上游拦截 | 含义 | 插件的处理 |
-|---|---|---|
-| `ads_required` 403 | 账号必须先产生一次广告曝光才能对话 | 每个进程首次请求前 `GET /ads/next` → `POST /ads/impression`；被拦时重新预热并重试一次 |
-| `concurrent_session` 409/429 | 账号的 4 个 CLI session 槽位被占（30 分钟自动释放） | `POST /session/reset` + 按 250/600/1200/2400ms 退避重试 |
-| `concurrent` 429 | 同一账号同时只能有一个请求 | 登录第二个账号，由 magpie 的故障转移接管 |
+**`403 Forbidden` + `Cf-Mitigated: challenge`**
+访问的是 `accounts.freepi.ai`（Clerk 账户门户），被 Cloudflare 人机验证拦了。它没有业务 API，不要拿它验证 token。正确的接口是 `api.freepi.ai`。
 
-> 广告预热和重试共用同一个 `sessionId`，每轮生成新的 `turnId`——两者不一致会被上游判成「这一轮没看广告」。
+**`401 unauthorized`**
+token 过期或被吊销。token 有效期 90 天，重跑 `freepi_login.py` 或插件里重新登录。
 
----
+**`region_unavailable`**
+账号所在区域不可用，这个无法绕过。
 
-## 模型
-
-模型列表来自 `GET /client-version`（无需鉴权），名称里带用量倍率，例如：
-
-| 模型 | 倍率 | 说明 |
-|---|---|---|
-| `solar-pro-4` | ~0.6x | 最便宜 |
-| `deepseek-v4-flash` | 1x | 日常默认 |
-| `glm-5.3-flash` | ~1.5x | 均衡 |
-| `gpt-6-luna` | ~2x | |
-| `deepseek-v4-pro` | ~18x | 贵 |
-| `gpt-6.1-sol-flex` | ~41x | 最贵 |
-
-`/client-version` 读失败时回退到内置静态列表，不会因为网络抖动导致模型列表为空。
+**插件报 `Paste the free-pi CLI's JWT (starts with eyJ). [received: ...]`**
+方括号里是 magpie 实际传给插件的参数形状。正常应是 `["key"]` 或 `["value"]`；如果是别的，说明 magpie 版本换了传参方式，把这段贴给插件作者即可。
 
 ---
 
-## 配额卡
+## 安全提示
 
-`usage` 钩子从 `GET /me` 读取真实额度，magpie 的配额卡显示：剩余 / 总额度、重置时间。
-
-现行 `/me` 主要返回美元口径（`remaining_usd_today` / `cap_usd_today`），部分账号返回 credits 口径（`allowance_credits` / `remaining_credits_today`），插件两者都兼容，优先 credits，缺失时回退美元。
-
----
-
-## 故障排查
-
-| 现象 | 原因 | 处理 |
-|---|---|---|
-| `Paste the free-pi CLI's JWT (starts with eyJ). [received: ...]` | 没取到粘贴值。方括号里是 magpie 传进来的参数形状 | 正常应为 `["key"]` / `["value"]`；若不是，说明 magpie 版本改了传参，请带上这段提 issue |
-| `Token rejected by api.freepi.ai (HTTP 401)` | token 过期（90 天）或被吊销 | 重新登录 |
-| `Cannot reach api.freepi.ai` | 网络/DNS/代理 | 容器内 `curl https://api.freepi.ai/me` 自检 |
-| `403` 且响应含 `Just a moment...` | 访问的是 `accounts.freepi.ai`，被 Cloudflare 挑战 | 不要用该域名，业务接口是 `api.freepi.ai` |
-| `ads_required` 反复出现 | 广告预热失败 | 检查是否被代理拦截 `trygravity.` 的像素请求 |
-| `concurrent_session` 持续 | 4 个槽位都被别的客户端占着 | 等 30 分钟，或手动 `POST /session/reset` |
-| 模型列表为空 | `/client-version` 失败 | 检查网络，插件会回退静态列表 |
-
-容器内自检：
-
-```sh
-docker exec magpie sh -lc 'curl -s -o /dev/null -w "%{http_code}\n" https://api.freepi.ai/me'
-```
-
-返回 401 说明网络通、只差 token；返回 000 是网络问题。
-
----
-
-## 目录结构
-
-```
-freepi/
-├── README.md              # 目录总览（本文件的上一级）
-├── freepi_login.py        # 登录取 token（可选）
-├── freepi_check.py        # token 校验（可选）
-└── magpie_plugin/
-    ├── index.mjs          # 插件实现
-    ├── package.json
-    ├── README.md          # 本文件
-    └── LICENSE
-```
-
-## 开发
-
-```sh
-node --check index.mjs          # 语法检查
-magpie plugin add .             # 本地加载
-magpie provider test freepi     # 端到端验证
-```
-
-改动 `index.mjs` 后需要重启 magpie 或重新 `plugin add` 才会生效。
+- token 等同于账号凭证，`freepi-token.txt` 不要提交到 git、不要贴到公开群。
+- 脚本只走官方接口，不修改任何服务端数据；但使用第三方客户端可能触碰 FreePI 服务条款，账号存在被限流的风险。
+- 建议用测试账号验证流程，确认稳定后再换主账号。
 
 ## License
 
