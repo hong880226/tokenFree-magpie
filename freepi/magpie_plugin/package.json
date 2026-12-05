@@ -1,7 +1,7 @@
 {
   "name": "opencode-freepi-auth",
-  "version": "0.3.23",
-  "description": "OpenCode provider plugin: FreePI (freepi.ai) \u2014 GitHub device sign-in or pasted token, free daily credits with ads warm-up and session-gate retry",
+  "version": "0.4.0",
+  "description": "OpenCode / magpie provider plugin for FreePI (freepi.ai) — email or GitHub sign-in, or a pasted token; free daily credits with ads warm-up and session-gate retry",
   "type": "module",
   "main": "./index.mjs",
   "files": [
@@ -14,12 +14,14 @@
     "opencode-plugin",
     "freepi",
     "free-pi",
-    "magpie"
+    "magpie",
+    "magpie-plugin"
   ],
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pingmike2/freepi-magpie-plugin"
+    "url": "git+https://github.com/hong880226/tokenFree-magpie.git",
+    "directory": "freepi/magpie_plugin"
   },
   "magpie": {
     "name": "freepi",
