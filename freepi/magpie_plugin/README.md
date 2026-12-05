@@ -49,15 +49,27 @@ docker exec magpie sh -lc 'echo $HOME'
 
 插件安装后的实际位置通常在 `$HOME/.magpie/plugins/freepi` 或 `/config/magpie/plugins/freepi`，可以用 `docker exec magpie magpie plugin list` 核对。
 
-### 方式三：GitHub 子目录
+### 方式三：GitHub 直装（需要根目录 shim）
 
-magpie 的 `plugin add` 对 `github:` 的解析依赖版本，子目录不一定支持。可以先试：
+**不能**这样装：
 
 ```sh
+# ✗ bun 的 github: 只认 用户/仓库[#ref]，不支持子目录
 magpie plugin add github:hong880226/tokenFree-magpie/freepi/magpie_plugin
+# → GET .../repos/hong880226/tokenFree-magpie/freepi/magpie_plugin/tarball/ - 404
 ```
 
-如果报「找不到 package.json」，说明当前 magpie 版本不支持子目录，改用方式一或方式二。想让 `github:` 直接可用，可以把 `freepi/magpie_plugin` 拆成独立仓库，或者在本仓库根目录放一个只做转发的 `package.json`。
+原因是 `github:` 规范只有 `github:user/repo[#branch|tag|commit]`，路径段会被当成仓库名。想让直装可用，在**仓库根目录**放一个转发的 `package.json`（内容见仓库根目录 `package.json`，`main` 指向 `./freepi/magpie_plugin/index.mjs`），然后：
+
+```sh
+magpie plugin add github:hong880226/tokenFree-magpie
+```
+
+bun 会打包整个仓库，`files` 白名单只保留插件文件，magpie 按 `main` 加载入口。如果 magpie 版本要求插件入口必须在包根目录，这条路仍会失败，那就改用方式一/二，或者把插件拆成独立仓库：
+
+```sh
+magpie plugin add github:hong880226/freepi-magpie-plugin
+```
 
 ### 方式四：OpenCode
 
