@@ -29,6 +29,8 @@ magpie provider test freepi
 
 Docker 部署的 magpie 见 [magpie_plugin/README.md](./magpie_plugin/README.md#安装)，那里有 `docker cp` 的完整命令。
 
+> `magpie plugin add github:...` 不支持带子目录。要么用本地路径，要么在仓库根目录放转发用的 `package.json` 后执行 `magpie plugin add github:hong880226/tokenFree-magpie`，细节见插件 README 的「方式三」。
+
 ---
 
 ## 用 Python 脚本取 token（可选）
